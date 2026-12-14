@@ -86,7 +86,7 @@ Case state (status, assignee, notes, history) is kept in **browser localStorage*
 - [ ] T1.6 `engine/score.py`: risk = max-severity-weighted rule score blended with ML score (documented weights). Any rule at full severity can flag on its own. Primary cause = the highest contributor, not rule order. ::DONE::
 - [ ] T1.7 Delete the Streamlit pipeline (`app.py`, `app/`, `src/*` UI files, `src/model.pkl`); keep useful bits moved into `engine/`. Update `requirements.txt`. ::DONE::
 
-## Phase 2 — Analytics depth
+## Phase 2 — Analytics depth ::COMPLETED::
 
 - [ ] T2.1 `engine/evaluate.py`: precision, recall and F1 per fraud type and overall; confusion matrix; PR curve; metrics at several thresholds. Save as `metrics.json`. ::DONE::
 - [ ] T2.2 Threshold tuning: pick the default cut-off from the PR curve (state the target, e.g. recall ≥ 0.9 at the best precision) and record why. ::DONE::
@@ -95,11 +95,11 @@ Case state (status, assignee, notes, history) is kept in **browser localStorage*
 - [ ] T2.5 Peer comparison: each shop's z-score against shops in its district for volume, night share, unit price and unique beneficiaries. ::DONE::
 - [ ] T2.6 Trends: daily/weekly series per shop and district; flag shops whose risk is rising (week-over-week change). ::DONE::
 - [ ] T2.7 Inspection queue: rank shops by expected recovery = leakage × confidence; output the top N with reasons. ::DONE::
-- [ ] T2.8 Write `docs/METHODOLOGY.md`: features, rules, weights, model, evaluation results and known limitations (synthetic data, label leakage risks).
+- [ ] T2.8 Write `docs/METHODOLOGY.md`: features, rules, weights, model, evaluation results and known limitations (synthetic data, label leakage risks). ::DONE::
 
 ## Phase 3 — API (FastAPI)
 
-- [ ] T3.1 Scaffold `api/` with FastAPI, CORS for the web origin, settings via env, and the demo dataset scored once at startup and cached.
+- [ ] T3.1 Scaffold `api/` with FastAPI, CORS for the web origin, settings via env, and the demo dataset scored once at startup and cached. ::DONE::
 - [ ] T3.2 Endpoints: `GET /overview` (KPIs, composition, trend), `GET /shops` (filter/sort/paginate), `GET /shops/{id}` (dossier: scores, evidence, peers, timeline, txns).
 - [ ] T3.3 Endpoints: `GET /metrics` (evaluation + threshold curve), `GET /queue`, `GET /map` (shop points with risk, leakage, district).
 - [ ] T3.6 `GET /alerts`: new high-risk shops, week-over-week rising shops and threshold breaches, each with severity, shop, reason and timestamp, ready for the bell.
