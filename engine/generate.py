@@ -35,7 +35,9 @@ from engine.schema import (
     LAT,
     LON,
     QUANTITY_KG,
+    SHOP_CLOSE_HOUR,
     SHOP_ID,
+    SHOP_OPEN_HOUR,
     TIMESTAMP,
     TRANSACTION_ID,
     FraudType,
@@ -50,8 +52,6 @@ DEFAULT_SEED = 42
 DEFAULT_ROWS = 50_000
 ANCHOR = datetime(2026, 11, 1)  # first day of the simulated month (fixed, never now())
 N_DAYS = 30
-SHOP_OPEN_HOUR = 8  # permitted hours: [08:00, 20:00)
-SHOP_CLOSE_HOUR = 20
 NIGHT_HOURS = (22, 23, 0, 1, 2, 3, 4, 5)
 N_BENEFICIARIES = 12_000
 

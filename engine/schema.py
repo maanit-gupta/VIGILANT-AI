@@ -113,6 +113,10 @@ ITEM_POLICY: dict[str, ItemPolicy] = {
 }
 ITEMS: tuple[str, ...] = tuple(ITEM_POLICY)
 
+# Permitted shop hours, [open, close) in local time. A sale outside them is a "night" sale.
+SHOP_OPEN_HOUR = 8
+SHOP_CLOSE_HOUR = 20
+
 
 def policy_frame() -> pd.DataFrame:
     """Item policy as a DataFrame indexed by item (handy for vectorised joins)."""
