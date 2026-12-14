@@ -1,0 +1,36 @@
+# Render Blueprint for the VIGILANT-AI API (FastAPI + engine).
+# Deploy: Render dashboard -> New -> Blueprint -> pick this repo. Render reads this file.
+#
+# Build installs the engine + API deps and pre-trains the Isolation Forest artifact
+# (models/ is gitignored), so startup only loads it. The seeded demo dataset
+# (data/demo/transactions.parquet) is committed and scored once at startup.
+services:
+  - type: web
+    name: vigilant-ai-api
+    runtime: python
+    plan: free
+    region: singapore
+    branch: main
+    autoDeploy: true
+    buildCommand: pip install --upgrade pip && pip install -r requirements.txt && python -m engine.model
+    startCommand: uvicorn api.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips='*'
+    healthCheckPath: /health
+    buildFilter:
+      paths:
+        - api/**
+        - engine/**
+        - data/**
+        - requirements.txt
+        - render.yaml
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      # Comma-separated web origins allowed by CORS. Set to the Vercel production URL
+      # once T4.14 deploys web/ (e.g. https://vigilant-ai.vercel.app).
+      - key: VIGILANT_CORS_ORIGINS
+        value: http://localhost:3000
+      # Optional: also allow Vercel preview deployments of the web app.
+      - key: VIGILANT_CORS_ORIGIN_REGEX
+        sync: false
+      - key: VIGILANT_QUEUE_TOP_N
+        value: "20"
