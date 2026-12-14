@@ -5,7 +5,7 @@ Run locally::
     uvicorn api.main:app --reload            # http://localhost:8000/docs
 
 Infrastructure endpoints (``/health``, ``/datasets``) plus the analytics endpoints
-(``/overview``, ``/shops``, ``/shops/{id}``, ``/metrics``, ``/queue``, ``/map``). Every analytics handler gets the cached
+(``/overview``, ``/shops``, ``/shops/{id}``, ``/metrics``, ``/queue``, ``/map``, ``/alerts``). Every analytics handler gets the cached
 :class:`api.state.ScoredDataset` from :func:`get_dataset` and slices it via :mod:`api.views`.
 """
 
@@ -137,6 +137,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> dict:
         """Shop points with risk, leakage, volume and district; shops without coordinates under ``unmapped``."""
         return _call(views.map_points, ds, district=district, band=band)
+
+    @app.get("/alerts", tags=["analytics"])
+    def alerts(
+        ds: ScoredDataset = Depends(get_dataset),
+        district: str | None = None,
+        type: Literal["new_high_risk", "rising", "threshold_breach"] | None = None,
+        severity: Literal["critical", "high", "medium"] | None = None,
+        window_hours: int = Query(24, ge=1, le=24 * 31, description="Look-back for threshold breaches, from the latest sale"),
+        limit: int = Query(50, ge=1, le=500),
+    ) -> dict:
+        """Bell feed: new high-risk shops, week-over-week rising shops and policy threshold breaches."""
+        return _call(views.alerts, ds, district=district, type=type, severity=severity, window_hours=window_hours, limit=limit)
 
     return app
 

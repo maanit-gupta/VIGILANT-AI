@@ -5,6 +5,7 @@ Each function slices the cached frames and returns JSON-ready dicts for one endp
 * :func:`overview`  -> ``GET /overview``     KPIs, integrity gauge, cause composition, trends, heatmap
 * :func:`shop_list` -> ``GET /shops``        filter / sort / paginate the shop table
 * :func:`dossier`   -> ``GET /shops/{id}``   scores, evidence, peers, timeline, transactions
+* :func:`alerts`    -> ``GET /alerts``       bell feed: new high-risk, rising, threshold breaches
 
 Integrity score (overview gauge) = ``100 x (1 - flagged kg / distributed kg)`` within the scope:
 the share of grain that left the shops in sales the model did not flag. It is auditable from the
@@ -661,4 +662,162 @@ def map_points(ds: ScoredDataset, *, district: str | None = None, band: str | No
         "districts": _district_rows(ds),
         "points": points,
         "unmapped": [{"shop_id": str(r[SHOP_ID]), "district": str(r[DISTRICT]), "band": str(r["band"])} for _, r in unmapped.iterrows()],
+    }
+
+
+# --------------------------------------------------------------------------------------
+# GET /alerts
+# --------------------------------------------------------------------------------------
+
+ALERT_TYPES = ("new_high_risk", "rising", "threshold_breach")
+ALERT_SEVERITIES = ("critical", "high", "medium")
+_SEV_ORDER = {s: i for i, s in enumerate(ALERT_SEVERITIES)}
+NEW_HIGH_LOOKBACK_DAYS = 7  # "new" = high band now, not high on the data as of this many days ago
+BREACH_HIGH_COUNT = 3  # >= this many full-severity sales in the window -> severity "high"
+
+
+def _previous_bands(ds: ScoredDataset) -> pd.Series:
+    """Shop bands scored on the data up to ``NEW_HIGH_LOOKBACK_DAYS`` before the latest sale (cached)."""
+    cached = ds.extra.get("prev_bands")
+    if cached is not None:
+        return cached
+    from engine.shop_risk import shop_scores
+
+    ts = pd.to_datetime(ds.tx[TIMESTAMP])
+    cutoff = ts.max() - pd.Timedelta(days=NEW_HIGH_LOOKBACK_DAYS)
+    past = ds.tx[ts <= cutoff]
+    bands = shop_scores(past).set_index(SHOP_ID)["band"].astype(str) if len(past) else pd.Series(dtype=str)
+    ds.extra["prev_bands"] = bands
+    return bands
+
+
+def _alerts_all(ds: ScoredDataset, window_hours: int) -> list[dict]:
+    """Every alert for the dataset, unfiltered (cached per window)."""
+    key = f"alerts_{window_hours}"
+    if key in ds.extra:
+        return ds.extra[key]
+    from engine.rules import RULE_NAMES, sev_col
+
+    t = _shop_table(ds).set_index(SHOP_ID)
+    tx = ds.tx
+    ts = pd.to_datetime(tx[TIMESTAMP])
+    anchor = ts.max()
+    out: list[dict] = []
+
+    # 1. New high-risk shops: band "high" now, but not a week ago.
+    prev = _previous_bands(ds)
+    for sid, r in t[t["band"] == "high"].iterrows():
+        was = str(prev.get(sid, "unscored"))
+        if was == "high":
+            continue
+        out.append(
+            {
+                "id": f"new_high_risk:{sid}:{anchor.date().isoformat()}",
+                "type": "new_high_risk",
+                "severity": "critical",
+                "shop_id": str(sid),
+                "district": str(r[DISTRICT]),
+                "title": f"{sid} is now high risk",
+                "reason": (
+                    f"shop risk {r['risk_index']:.2f}x the network rate (band high, was {was} "
+                    f"{NEW_HIGH_LOOKBACK_DAYS} days earlier); mostly {str(r['top_cause']).replace('_', ' ')}"
+                ),
+                "timestamp": _iso(r["last_flagged_at"]) or _iso(anchor),
+                "metrics": {"risk_index": _num(r["risk_index"], 2), "previous_band": was, "leakage_inr": _num(r["leakage_inr"], 2)},
+            }
+        )
+
+    # 2. Rising week over week (engine.trends.rising_shops).
+    if ds.rising is not None:
+        week_end = pd.Timestamp(ds.rising.attrs["week_now"][1]) + pd.Timedelta(hours=23, minutes=59, seconds=59)
+        for r in ds.rising[ds.rising["rising"]].itertuples():
+            sid = str(getattr(r, SHOP_ID))
+            ratio = _num(r.ratio, 2)
+            out.append(
+                {
+                    "id": f"rising:{sid}:{ds.rising.attrs['week_now'][1]}",
+                    "type": "rising",
+                    "severity": "high" if (ratio or 0) >= 2 else "medium",
+                    "shop_id": sid,
+                    "district": str(getattr(r, DISTRICT)),
+                    "title": f"{sid} risk rising week over week",
+                    "reason": str(r.evidence),
+                    "timestamp": _iso(min(week_end, anchor)),
+                    "metrics": {"change": _num(r.change, 4), "ratio": ratio, "n_flagged_now": int(r.n_flagged_now)},
+                }
+            )
+
+    # 3. Threshold breaches: sales at full severity on a policy rule in the last window_hours.
+    sev = tx[[sev_col(n) for n in RULE_NAMES]].to_numpy(dtype="float64")
+    full = (sev >= 1.0).any(axis=1) & (ts > anchor - pd.Timedelta(hours=window_hours)).to_numpy()
+    if full.any():
+        b = tx[full].assign(_ts=ts[full]).sort_values(["risk", "_ts"], ascending=False, kind="mergesort")
+        for sid, g in b.groupby(b[SHOP_ID].astype(str), sort=False):
+            worst = g.iloc[0]
+            rules = sorted({n for n in RULE_NAMES if (g[sev_col(n)] >= 1.0).any()})
+            n = int(len(g))
+            out.append(
+                {
+                    "id": f"threshold_breach:{sid}:{_iso(g['_ts'].max())}",
+                    "type": "threshold_breach",
+                    "severity": "high" if n >= BREACH_HIGH_COUNT else "medium",
+                    "shop_id": sid,
+                    "district": str(worst[DISTRICT]),
+                    "title": f"{sid}: {n} sale{'s' if n != 1 else ''} over a policy limit",
+                    "reason": f"{', '.join(r.replace('_', ' ') for r in rules)} at full severity in the last {window_hours} h; worst: {worst['explanation']}",
+                    "timestamp": _iso(g["_ts"].max()),
+                    "metrics": {
+                        "n_sales": n,
+                        "rules": rules,
+                        "worst_transaction_id": str(worst[TRANSACTION_ID]),
+                        "leakage_inr": round(float(g["leakage_inr"].sum()), 2),
+                    },
+                }
+            )
+
+    # critical first; newest first within a severity (two stable sorts)
+    out.sort(key=lambda a: a["timestamp"] or "", reverse=True)
+    out.sort(key=lambda a: _SEV_ORDER[a["severity"]])
+    ds.extra[key] = out
+    return out
+
+
+def alerts(
+    ds: ScoredDataset,
+    *,
+    district: str | None = None,
+    type: str | None = None,
+    severity: str | None = None,
+    window_hours: int = 24,
+    limit: int = 50,
+) -> dict:
+    """Bell feed: new high-risk shops, week-over-week rising shops and policy threshold breaches.
+
+    Times are relative to the latest sale in the data (not ``now()``), so the feed is
+    reproducible. Each alert has a stable ``id`` the web app uses for unread state.
+    Sorted critical -> medium, newest first within a severity.
+    """
+    district = _check_district(ds, district)
+    if type is not None and type not in ALERT_TYPES:
+        raise BadRequest(f"type must be one of {ALERT_TYPES}")
+    if severity is not None and severity not in ALERT_SEVERITIES:
+        raise BadRequest(f"severity must be one of {ALERT_SEVERITIES}")
+    items = _alerts_all(ds, window_hours)
+    if district:
+        items = [a for a in items if a["district"] == district]
+    if type:
+        items = [a for a in items if a["type"] == type]
+    if severity:
+        items = [a for a in items if a["severity"] == severity]
+    counts = {
+        "by_type": {t: sum(a["type"] == t for a in items) for t in ALERT_TYPES},
+        "by_severity": {s: sum(a["severity"] == s for a in items) for s in ALERT_SEVERITIES},
+    }
+    return {
+        "dataset": ds.id,
+        "as_of": _iso(pd.to_datetime(ds.tx[TIMESTAMP]).max()),
+        "total": len(items),
+        "filters": {"district": district, "type": type, "severity": severity, "window_hours": window_hours},
+        "counts": counts,
+        "items": items[:limit],
     }
