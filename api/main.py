@@ -4,9 +4,9 @@ Run locally::
 
     uvicorn api.main:app --reload            # http://localhost:8000/docs
 
-Endpoints in this module are infrastructure only (``/health``, ``/datasets``); the
-analytics endpoints are added on top of :func:`get_dataset`, which hands every handler
-the cached :class:`api.state.ScoredDataset`.
+Infrastructure endpoints (``/health``, ``/datasets``) plus the analytics endpoints
+(``/overview``, ``/shops``, ``/shops/{id}``). Every analytics handler gets the cached
+:class:`api.state.ScoredDataset` from :func:`get_dataset` and slices it via :mod:`api.views`.
 """
 
 from __future__ import annotations
@@ -14,10 +14,13 @@ from __future__ import annotations
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from typing import Literal
+
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from api.settings import Settings, get_settings
+from api import views
 from api.state import ScoredDataset
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -71,7 +74,53 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def dataset(dataset_id: str, request: Request) -> dict:
         return get_dataset(request, dataset_id).summary()
 
+    @app.get("/overview", tags=["analytics"])
+    def overview(
+        ds: ScoredDataset = Depends(get_dataset),
+        district: str | None = Query(None, description="Scope to one district; omit or 'all' for every district"),
+    ) -> dict:
+        """KPIs, integrity gauge, flagged cases by cause, monthly/weekly/daily trend and weekday x hour heatmap."""
+        return _call(views.overview, ds, district)
+
+    @app.get("/shops", tags=["analytics"])
+    def shops(
+        ds: ScoredDataset = Depends(get_dataset),
+        district: str | None = None,
+        band: Literal["high", "elevated", "low"] | None = None,
+        cause: str | None = Query(None, description="Top contributing cause, e.g. hoarding"),
+        rising: bool | None = Query(None, description="Only shops whose risk is (not) rising week over week"),
+        q: str | None = Query(None, max_length=64, description="Search shop ID or district"),
+        sort: str = Query("rank", description=f"One of: {', '.join(views.SHOP_SORTS)}"),
+        order: Literal["asc", "desc"] | None = None,
+        page: int = Query(1, ge=1),
+        page_size: int = Query(25, ge=1, le=200),
+    ) -> dict:
+        """Shop table: filter, sort and paginate shop-level risk, leakage and queue position."""
+        return _call(
+            views.shop_list, ds, district=district, band=band, cause=cause, rising=rising, q=q, sort=sort, order=order, page=page, page_size=page_size
+        )
+
+    @app.get("/shops/{shop_id}", tags=["analytics"])
+    def shop(
+        shop_id: str,
+        ds: ScoredDataset = Depends(get_dataset),
+        flagged_only: bool = False,
+        limit: int = Query(100, ge=1, le=1000),
+        offset: int = Query(0, ge=0),
+    ) -> dict:
+        """Shop dossier: score breakdown, evidence, peers, risk timeline, leakage and transaction log."""
+        return _call(views.dossier, ds, shop_id, flagged_only=flagged_only, limit=limit, offset=offset)
+
     return app
+
+
+def _call(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except views.NotFound as e:
+        raise HTTPException(status_code=404, detail=str(e.args[0])) from e
+    except views.BadRequest as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
 
 
 app = create_app()

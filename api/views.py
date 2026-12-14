@@ -1,0 +1,494 @@
+"""Read-only views over a :class:`api.state.ScoredDataset` (no re-scoring).
+
+Each function slices the cached frames and returns JSON-ready dicts for one endpoint:
+
+* :func:`overview`  -> ``GET /overview``     KPIs, integrity gauge, cause composition, trends, heatmap
+* :func:`shop_list` -> ``GET /shops``        filter / sort / paginate the shop table
+* :func:`dossier`   -> ``GET /shops/{id}``   scores, evidence, peers, timeline, transactions
+
+Integrity score (overview gauge) = ``100 x (1 - flagged kg / distributed kg)`` within the scope:
+the share of grain that left the shops in sales the model did not flag. It is auditable from the
+transaction table and moves only when flagged volume moves.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from api.state import ScoredDataset
+from engine.evaluate import binary_metrics
+from engine.inspection import queue_items
+from engine.leakage import MONTH, aggregate
+from engine.peers import peer_comparison
+from engine.rules import evidence_dicts
+from engine.schema import (
+    AMOUNT,
+    BENEFICIARY_ID,
+    DISTRICT,
+    FRAUD_TYPE,
+    ITEM,
+    LAT,
+    LON,
+    QUANTITY_KG,
+    SHOP_ID,
+    TIMESTAMP,
+    TRANSACTION_ID,
+)
+from engine.score import CAUSES
+from engine.shop_risk import shop_breakdown
+from engine.trends import DAY, WEEK, WEEK_END, WEEK_START, daily, shop_trend, weekly
+
+WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+# Sortable columns for GET /shops (public name -> frame column).
+SHOP_SORTS: dict[str, str] = {
+    "rank": "rank",
+    "shop_risk": "shop_risk",
+    "risk_index": "risk_index",
+    "leakage": "leakage_inr",
+    "value_under_review": "value_under_review_inr",
+    "expected_recovery": "expected_recovery",
+    "flagged": "n_flagged",
+    "txns": "n_txns",
+    "volume": "volume_kg",
+    "flag_share": "txn_flag_share",
+    "peer_outliers": "n_peer_outliers",
+    "shop_id": SHOP_ID,
+    "district": DISTRICT,
+}
+BANDS = ("high", "elevated", "low")
+
+
+class NotFound(KeyError):
+    """Unknown shop / district; mapped to HTTP 404 by the router."""
+
+
+class BadRequest(ValueError):
+    """Invalid filter or sort value; mapped to HTTP 422 by the router."""
+
+
+# --------------------------------------------------------------------------------------
+# helpers
+# --------------------------------------------------------------------------------------
+
+
+def _num(x: Any, nd: int | None = None) -> float | None:
+    """Float for JSON (NaN/inf -> None), optionally rounded."""
+    if x is None:
+        return None
+    try:
+        f = float(x)
+    except (TypeError, ValueError):
+        return None
+    if math.isnan(f) or math.isinf(f):
+        return None
+    return round(f, nd) if nd is not None else f
+
+
+def _iso(ts: Any) -> str | None:
+    return None if ts is None or pd.isna(ts) else pd.Timestamp(ts).isoformat()
+
+
+def districts(ds: ScoredDataset) -> list[str]:
+    return sorted(ds.tx[DISTRICT].astype(str).unique().tolist())
+
+
+def _check_district(ds: ScoredDataset, district: str | None) -> str | None:
+    if district in (None, "", "all"):
+        return None
+    if district not in districts(ds):
+        raise NotFound(f"unknown district {district!r}")
+    return district
+
+
+def _scope(ds: ScoredDataset, district: str | None) -> pd.DataFrame:
+    return ds.tx if district is None else ds.tx[ds.tx[DISTRICT].astype(str) == district]
+
+
+# --------------------------------------------------------------------------------------
+# GET /overview
+# --------------------------------------------------------------------------------------
+
+
+def _kpis(tx: pd.DataFrame, ds: ScoredDataset, district: str | None) -> dict:
+    flagged = tx["flagged"].astype(bool)
+    n = int(len(tx))
+    out = {
+        "transactions": n,
+        "flagged": int(flagged.sum()),
+        "flag_rate": _num(flagged.mean() if n else 0.0, 4),
+        "leakage_inr": _num(tx["leakage_inr"].sum(), 2),
+        "leakage_flagged_inr": _num(tx.loc[flagged, "leakage_inr"].sum(), 2),
+        "value_under_review_inr": _num(tx["value_under_review_inr"].sum(), 2),
+        "volume_kg": _num(tx[QUANTITY_KG].clip(lower=0).sum(), 2),
+        "shops": int(tx[SHOP_ID].nunique()),
+        "precision": None,
+        "recall": None,
+        "labelled": FRAUD_TYPE in tx,
+    }
+    if FRAUD_TYPE in tx and n:
+        y = (tx[FRAUD_TYPE].astype(str) != "none").to_numpy()
+        m = binary_metrics(y, flagged.to_numpy())
+        out["precision"], out["recall"] = m["precision"], m["recall"]
+    out["metrics_scope"] = "district" if district else "all"
+    return out
+
+
+def _integrity(tx: pd.DataFrame, shops: pd.DataFrame) -> dict:
+    kg = tx[QUANTITY_KG].clip(lower=0)
+    total = float(kg.sum())
+    flagged_kg = float(kg[tx["flagged"].astype(bool)].sum())
+    score = 100.0 * (1.0 - flagged_kg / total) if total > 0 else 100.0
+    bands = shops["band"].value_counts()
+    high, elevated = int(bands.get("high", 0)), int(bands.get("elevated", 0))
+    if high == 0 and elevated == 0:
+        verdict = "No shop stands out from the network rate."
+    else:
+        verdict = f"{high} high-risk and {elevated} elevated shop{'s' if elevated != 1 else ''} out of {len(shops)}; {100 - score:.1f}% of grain moved in flagged sales."
+    return {
+        "score": round(score, 1),
+        "flagged_kg": round(flagged_kg, 2),
+        "volume_kg": round(total, 2),
+        "high_shops": high,
+        "elevated_shops": elevated,
+        "verdict": verdict,
+        "formula": "100 x (1 - flagged kg / distributed kg)",
+    }
+
+
+def _composition(tx: pd.DataFrame) -> list[dict]:
+    f = tx[tx["flagged"].astype(bool)]
+    total = len(f)
+    g = f.groupby(f["primary_cause"].astype(str)).agg(count=("risk", "size"), leakage_inr=("leakage_inr", "sum"), value_inr=("value_under_review_inr", "sum"))
+    rows = []
+    for cause in CAUSES:
+        if cause not in g.index:
+            continue
+        r = g.loc[cause]
+        rows.append(
+            {
+                "cause": cause,
+                "count": int(r["count"]),
+                "share": round(int(r["count"]) / total, 4) if total else 0.0,
+                "leakage_inr": round(float(r["leakage_inr"]), 2),
+                "value_under_review_inr": round(float(r["value_inr"]), 2),
+            }
+        )
+    return sorted(rows, key=lambda d: (-d["count"], d["cause"]))
+
+
+def _trend(tx: pd.DataFrame) -> dict:
+    monthly = aggregate(tx, MONTH).sort_values(MONTH, ignore_index=True)
+    d = daily(tx, "network")
+    out = {
+        "monthly": [
+            {
+                "month": str(r[MONTH]),
+                "transactions": int(r["n_txns"]),
+                "flagged": int(r["n_flagged"]),
+                "leakage_inr": float(r["leakage_inr"]),
+                "leakage_flagged_inr": float(r["leakage_flagged_inr"]),
+                "value_under_review_inr": float(r["value_under_review_inr"]),
+            }
+            for _, r in monthly.iterrows()
+        ],
+        "weekly": [],
+        "daily": [
+            {
+                "day": r[DAY].date().isoformat(),
+                "transactions": int(r["n_txns"]),
+                "flagged": int(r["n_flagged"]),
+                "risk_share": float(r["risk_share"]),
+                "leakage_inr": float(r["leakage_inr"]),
+            }
+            for _, r in d.iterrows()
+        ],
+    }
+    try:
+        w = weekly(tx, "network").sort_values(WEEK, ascending=False)
+    except ValueError:  # too little data for complete weeks
+        w = None
+    if w is not None:
+        out["weekly"] = [
+            {
+                "week": int(r[WEEK]),
+                "start": r[WEEK_START].date().isoformat(),
+                "end": r[WEEK_END].date().isoformat(),
+                "partial": bool(r["partial"]),
+                "transactions": int(r["n_txns"]),
+                "flagged": int(r["n_flagged"]),
+                "risk_share": float(r["risk_share"]),
+                "leakage_inr": float(r["leakage_inr"]),
+            }
+            for _, r in w.iterrows()
+        ]
+    return out
+
+
+def _heatmap(tx: pd.DataFrame) -> dict:
+    ts = pd.to_datetime(tx[TIMESTAMP])
+    wd = ts.dt.weekday.to_numpy()
+    hr = ts.dt.hour.to_numpy()
+    flagged = tx["flagged"].to_numpy(bool)
+    night = tx["is_night"].to_numpy(bool) if "is_night" in tx else np.zeros(len(tx), bool)
+    counts = np.zeros((7, 24), dtype=int)
+    fcounts = np.zeros((7, 24), dtype=int)
+    ncounts = np.zeros((7, 24), dtype=int)
+    np.add.at(counts, (wd, hr), 1)
+    np.add.at(fcounts, (wd, hr), flagged.astype(int))
+    np.add.at(ncounts, (wd, hr), night.astype(int))
+    cells = [
+        {"weekday": int(d), "hour": int(h), "transactions": int(counts[d, h]), "flagged": int(fcounts[d, h]), "off_hours": bool(ncounts[d, h] > 0)}
+        for d in range(7)
+        for h in range(24)
+    ]
+    off = [c for c in cells if c["off_hours"] and c["transactions"] > 0]
+    callout = None
+    if off:
+        top = max(off, key=lambda c: (c["transactions"], c["flagged"], -c["weekday"], -c["hour"]))
+        callout = {
+            **top,
+            "label": f"{WEEKDAYS[top['weekday']]} {top['hour']:02d}:00–{(top['hour'] + 1) % 24:02d}:00",
+            "note": f"Busiest off-hours slot: {top['transactions']} sales, {top['flagged']} flagged.",
+        }
+    return {"weekdays": list(WEEKDAYS), "hours": list(range(24)), "cells": cells, "max": int(counts.max()) if len(tx) else 0, "off_hours_callout": callout}
+
+
+def _district_rows(ds: ScoredDataset) -> list[dict]:
+    agg = aggregate(ds.tx, DISTRICT)
+    shops = ds.shops.groupby(DISTRICT).agg(shops=(SHOP_ID, "size"), high=("band", lambda s: int((s == "high").sum())))
+    return [
+        {
+            "district": str(r[DISTRICT]),
+            "transactions": int(r["n_txns"]),
+            "flagged": int(r["n_flagged"]),
+            "leakage_inr": float(r["leakage_inr"]),
+            "shops": int(shops.loc[r[DISTRICT], "shops"]) if r[DISTRICT] in shops.index else 0,
+            "high_risk_shops": int(shops.loc[r[DISTRICT], "high"]) if r[DISTRICT] in shops.index else 0,
+        }
+        for _, r in agg.iterrows()
+    ]
+
+
+def overview(ds: ScoredDataset, district: str | None = None) -> dict:
+    district = _check_district(ds, district)
+    tx = _scope(ds, district)
+    shops = ds.shops if district is None else ds.shops[ds.shops[DISTRICT] == district]
+    return {
+        "dataset": ds.id,
+        "scored_at": ds.scored_at.isoformat(),
+        "model_version": ds.model_version,
+        "scope": {"district": district, "districts": _district_rows(ds)},
+        "period": {"start": _iso(tx[TIMESTAMP].min()), "end": _iso(tx[TIMESTAMP].max())},
+        "kpis": _kpis(tx, ds, district),
+        "integrity": _integrity(tx, shops),
+        "composition": _composition(tx),
+        "trend": _trend(tx),
+        "heatmap": _heatmap(tx),
+    }
+
+
+# --------------------------------------------------------------------------------------
+# GET /shops
+# --------------------------------------------------------------------------------------
+
+
+def _shop_table(ds: ScoredDataset) -> pd.DataFrame:
+    """Shop scores joined with peer outliers, trend verdict, queue position and location (cached)."""
+    cached = ds.extra.get("shop_table")
+    if cached is not None:
+        return cached
+    t = ds.shops.copy()
+    t = t.merge(ds.peers[[SHOP_ID, "n_peer_outliers", "peer_outliers"]], on=SHOP_ID, how="left")
+    if ds.rising is not None:
+        t = t.merge(ds.rising[[SHOP_ID, "rising", "change"]].rename(columns={"change": "wow_change"}), on=SHOP_ID, how="left")
+    else:
+        t["rising"], t["wow_change"] = False, np.nan
+    t = t.merge(ds.queue[[SHOP_ID, "queue_rank", "expected_recovery", "confidence"]], on=SHOP_ID, how="left")
+    loc = ds.tx.groupby(ds.tx[SHOP_ID].astype(str))[[LAT, LON]].median()
+    t = t.merge(loc, left_on=SHOP_ID, right_index=True, how="left")
+    t["rising"] = t["rising"].fillna(False).astype(bool)
+    t["n_peer_outliers"] = t["n_peer_outliers"].fillna(0).astype(int)
+    ds.extra["shop_table"] = t
+    return t
+
+
+def _shop_row(r: pd.Series) -> dict:
+    return {
+        "shop_id": str(r[SHOP_ID]),
+        "district": str(r[DISTRICT]),
+        "rank": int(r["rank"]),
+        "shop_risk": float(r["shop_risk"]),
+        "risk_index": float(r["risk_index"]),
+        "band": str(r["band"]),
+        "top_cause": str(r["top_cause"]),
+        "n_txns": int(r["n_txns"]),
+        "n_flagged": int(r["n_flagged"]),
+        "txn_flag_share": float(r["txn_flag_share"]),
+        "volume_kg": float(r["volume_kg"]),
+        "leakage_inr": float(r["leakage_inr"]),
+        "value_under_review_inr": float(r["value_under_review_inr"]),
+        "expected_recovery_inr": _num(r.get("expected_recovery"), 2),
+        "queue_rank": None if pd.isna(r.get("queue_rank")) else int(r["queue_rank"]),
+        "rising": bool(r["rising"]),
+        "wow_change": _num(r.get("wow_change"), 4),
+        "n_peer_outliers": int(r["n_peer_outliers"]),
+        "last_flagged_at": _iso(r["last_flagged_at"]),
+        "lat": _num(r.get(LAT), 6),
+        "lon": _num(r.get(LON), 6),
+    }
+
+
+def shop_list(
+    ds: ScoredDataset,
+    *,
+    district: str | None = None,
+    band: str | None = None,
+    cause: str | None = None,
+    rising: bool | None = None,
+    q: str | None = None,
+    sort: str = "rank",
+    order: str | None = None,
+    page: int = 1,
+    page_size: int = 25,
+) -> dict:
+    t = _shop_table(ds)
+    district = _check_district(ds, district)
+    if district:
+        t = t[t[DISTRICT] == district]
+    if band:
+        if band not in BANDS:
+            raise BadRequest(f"band must be one of {BANDS}")
+        t = t[t["band"] == band]
+    if cause:
+        if cause not in (*CAUSES, "none"):
+            raise BadRequest(f"cause must be one of {(*CAUSES, 'none')}")
+        t = t[t["top_cause"] == cause]
+    if rising is not None:
+        t = t[t["rising"] == rising]
+    if q:
+        needle = q.strip().lower()
+        t = t[t[SHOP_ID].str.lower().str.contains(needle, regex=False) | t[DISTRICT].str.lower().str.contains(needle, regex=False)]
+    if sort not in SHOP_SORTS:
+        raise BadRequest(f"sort must be one of {tuple(SHOP_SORTS)}")
+    if order not in (None, "asc", "desc"):
+        raise BadRequest("order must be 'asc' or 'desc'")
+    col = SHOP_SORTS[sort]
+    # Default direction: ascending for rank / ids / names, descending for magnitudes.
+    asc = order == "asc" if order else sort in ("rank", "shop_id", "district")
+    t = t.sort_values([col, "rank"], ascending=[asc, True], na_position="last", kind="mergesort")
+    total = int(len(t))
+    pages = max(1, math.ceil(total / page_size))
+    start = (page - 1) * page_size
+    items = [_shop_row(r) for _, r in t.iloc[start : start + page_size].iterrows()]
+    return {
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "pages": pages,
+        "sort": sort,
+        "order": "asc" if asc else "desc",
+        "filters": {"district": district, "band": band, "cause": cause, "rising": rising, "q": q or None},
+        "network_rate": ds.shops.attrs.get("network_rate"),
+        "items": items,
+    }
+
+
+# --------------------------------------------------------------------------------------
+# GET /shops/{id}
+# --------------------------------------------------------------------------------------
+
+
+def _txn_row(r: pd.Series) -> dict:
+    out = {
+        "transaction_id": str(r[TRANSACTION_ID]),
+        "timestamp": _iso(r[TIMESTAMP]),
+        "beneficiary_id": str(r[BENEFICIARY_ID]),
+        "item": str(r[ITEM]),
+        "quantity_kg": _num(r[QUANTITY_KG], 3),
+        "amount_inr": _num(r[AMOUNT], 2),
+        "unit_price_inr": _num(r.get("unit_price"), 2),
+        "risk": round(float(r["risk"]), 3),
+        "rule_score": round(float(r["rule_score"]), 3),
+        "ml_score": round(float(r["ml_score"]), 3),
+        "flagged": bool(r["flagged"]),
+        "primary_cause": str(r["primary_cause"]),
+        "explanation": str(r["explanation"]),
+        "evidence": evidence_dicts(r),
+        "leakage_inr": round(float(r["leakage_inr"]), 2),
+        "excess_kg": round(float(r["excess_kg"]), 3),
+    }
+    if FRAUD_TYPE in r.index:
+        out["label"] = str(r[FRAUD_TYPE])
+    return out
+
+
+def dossier(ds: ScoredDataset, shop_id: str, *, flagged_only: bool = False, limit: int = 100, offset: int = 0) -> dict:
+    table = _shop_table(ds)
+    row = table.loc[table[SHOP_ID] == shop_id]
+    if row.empty:
+        raise NotFound(f"unknown shop {shop_id!r}")
+    r = row.iloc[0]
+    mine = ds.tx[ds.tx[SHOP_ID].astype(str) == shop_id]
+
+    breakdown = shop_breakdown(ds.shops, ds.tx, shop_id, top_n=5)
+    peers = peer_comparison(ds.peers, shop_id)
+    timeline = shop_trend(ds.tx, shop_id, rising=ds.rising) if ds.rising is not None else None
+    q = ds.queue[ds.queue[SHOP_ID] == shop_id]
+    queue = queue_items(q)[0] if not q.empty else None
+
+    leak = aggregate(mine, SHOP_ID).iloc[0]
+    by_item = aggregate(mine, ITEM)
+    leakage = {
+        "leakage_inr": float(leak["leakage_inr"]),
+        "diversion_inr": float(leak["diversion_inr"]),
+        "overcharge_inr": float(leak["overcharge_inr"]),
+        "leakage_flagged_inr": float(leak["leakage_flagged_inr"]),
+        "excess_kg": float(leak["excess_kg"]),
+        "value_under_review_inr": float(leak["value_under_review_inr"]),
+        "by_item": [{"item": str(x[ITEM]), "leakage_inr": float(x["leakage_inr"]), "excess_kg": float(x["excess_kg"]), "flagged": int(x["n_flagged"])} for _, x in by_item.iterrows()],
+    }
+
+    txns = mine[mine["flagged"].astype(bool)] if flagged_only else mine
+    txns = txns.sort_values(TIMESTAMP, ascending=False, kind="mergesort")
+    page = txns.iloc[offset : offset + limit]
+
+    summary = _shop_row(r)
+    summary["n_shops"] = int(len(ds.shops))
+    summary["peer_outliers"] = list(r["peer_outliers"]) if isinstance(r["peer_outliers"], (list, tuple, np.ndarray)) else []
+    if "true_fraud_share" in r.index:
+        summary["true_fraud_share"] = _num(r["true_fraud_share"], 4)
+
+    return {
+        "dataset": ds.id,
+        "shop": summary,
+        "scores": {
+            "shop_risk": breakdown["shop_risk"],
+            "risk_index": breakdown["risk_index"],
+            "band": breakdown["band"],
+            "network_rate": breakdown["network_rate"],
+            "contributors": breakdown["contributors"],
+        },
+        "evidence": {
+            "top_flagged": breakdown["top_flagged"],
+            "queue_reasons": queue["reasons"] if queue else [],
+            "peer_evidence": peers["evidence"],
+            "trend_evidence": (timeline["evidence"] or None) if timeline else None,
+        },
+        "queue": queue,
+        "leakage": leakage,
+        "peers": peers,
+        "timeline": timeline,
+        "transactions": {
+            "total": int(len(txns)),
+            "flagged_total": int(mine["flagged"].astype(bool).sum()),
+            "offset": offset,
+            "limit": limit,
+            "flagged_only": flagged_only,
+            "items": [_txn_row(x) for _, x in page.iterrows()],
+        },
+    }
