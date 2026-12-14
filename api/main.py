@@ -5,7 +5,7 @@ Run locally::
     uvicorn api.main:app --reload            # http://localhost:8000/docs
 
 Infrastructure endpoints (``/health``, ``/datasets``) plus the analytics endpoints
-(``/overview``, ``/shops``, ``/shops/{id}``). Every analytics handler gets the cached
+(``/overview``, ``/shops``, ``/shops/{id}``, ``/metrics``, ``/queue``, ``/map``). Every analytics handler gets the cached
 :class:`api.state.ScoredDataset` from :func:`get_dataset` and slices it via :mod:`api.views`.
 """
 
@@ -110,6 +110,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> dict:
         """Shop dossier: score breakdown, evidence, peers, risk timeline, leakage and transaction log."""
         return _call(views.dossier, ds, shop_id, flagged_only=flagged_only, limit=limit, offset=offset)
+
+    @app.get("/metrics", tags=["model"])
+    def metrics(ds: ScoredDataset = Depends(get_dataset)) -> dict:
+        """Evaluation against labels (overall, per type, cause confusion, PR curve) and a 0.01-step threshold curve."""
+        return _call(views.metrics, ds)
+
+    @app.get("/queue", tags=["analytics"])
+    def queue(
+        request: Request,
+        ds: ScoredDataset = Depends(get_dataset),
+        district: str | None = None,
+        limit: int | None = Query(None, ge=1, le=500, description="Default: VIGILANT_QUEUE_TOP_N"),
+        offset: int = Query(0, ge=0),
+        include_zero: bool = Query(False, description="Also list shops with no expected recovery"),
+    ) -> dict:
+        """Inspection queue ranked by expected recovery (leakage x confidence), with reasons."""
+        n = limit or request.app.state.settings.queue_top_n
+        return _call(views.queue, ds, district=district, limit=n, offset=offset, include_zero=include_zero)
+
+    @app.get("/map", tags=["analytics"])
+    def map_(
+        ds: ScoredDataset = Depends(get_dataset),
+        district: str | None = None,
+        band: Literal["high", "elevated", "low"] | None = None,
+    ) -> dict:
+        """Shop points with risk, leakage, volume and district; shops without coordinates under ``unmapped``."""
+        return _call(views.map_points, ds, district=district, band=band)
 
     return app
 

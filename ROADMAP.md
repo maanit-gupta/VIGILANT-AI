@@ -101,7 +101,7 @@ Case state (status, assignee, notes, history) is kept in **browser localStorage*
 
 - [ ] T3.1 Scaffold `api/` with FastAPI, CORS for the web origin, settings via env, and the demo dataset scored once at startup and cached. ::DONE::
 - [ ] T3.2 Endpoints: `GET /overview` (KPIs, composition, trend), `GET /shops` (filter/sort/paginate), `GET /shops/{id}` (dossier: scores, evidence, peers, timeline, txns). ::DONE::
-- [ ] T3.3 Endpoints: `GET /metrics` (evaluation + threshold curve), `GET /queue`, `GET /map` (shop points with risk, leakage, district).
+- [ ] T3.3 Endpoints: `GET /metrics` (evaluation + threshold curve), `GET /queue`, `GET /map` (shop points with risk, leakage, district). ::DONE::
 - [ ] T3.6 `GET /alerts`: new high-risk shops, week-over-week rising shops and threshold breaches, each with severity, shop, reason and timestamp, ready for the bell.
 - [ ] T3.4 Pydantic response models for every endpoint, plus an OpenAPI check that the schema exports cleanly.
 - [ ] T3.5 Deploy the API to Render (`render.yaml`), with a health check and README run instructions.

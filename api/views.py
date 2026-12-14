@@ -492,3 +492,173 @@ def dossier(ds: ScoredDataset, shop_id: str, *, flagged_only: bool = False, limi
             "items": [_txn_row(x) for _, x in page.iterrows()],
         },
     }
+
+
+# --------------------------------------------------------------------------------------
+# GET /metrics
+# --------------------------------------------------------------------------------------
+
+CURVE_STEP = 0.01  # threshold slider resolution for GET /metrics
+
+
+def threshold_curve(ds: ScoredDataset, step: float = CURVE_STEP) -> list[dict]:
+    """Counts at every threshold 0..1 (``step``) so the Model page slider can update without a round trip.
+
+    Each point has ``n_flagged`` (and its share of rows); with labels it also has the confusion
+    counts plus precision / recall / F1. Computed once per dataset with a sorted-risk search.
+    """
+    cached = ds.extra.get("threshold_curve")
+    if cached is not None:
+        return cached
+    risk = ds.tx["risk"].to_numpy(float)
+    n = len(risk)
+    order = np.argsort(risk, kind="mergesort")
+    sorted_risk = risk[order]
+    labelled = FRAUD_TYPE in ds.tx
+    if labelled:
+        y = (ds.tx[FRAUD_TYPE].astype(str) != "none").to_numpy()[order]
+        # positives with risk >= t  ==  total positives - positives strictly below t
+        pos_below = np.concatenate([[0], np.cumsum(y)])
+        n_pos = int(y.sum())
+    points = []
+    for t in np.round(np.arange(0.0, 1.0 + step / 2, step), 4):
+        below = int(np.searchsorted(sorted_risk, t, side="left"))  # rows with risk < t
+        flagged = n - below
+        p = {"threshold": float(t), "n_flagged": flagged, "flag_rate": round(flagged / n, 4) if n else 0.0}
+        if labelled:
+            tp = n_pos - int(pos_below[below])
+            fp, fn = flagged - tp, int(pos_below[below])
+            tn = below - fn
+            prec = tp / flagged if flagged else 0.0
+            rec = tp / n_pos if n_pos else 0.0
+            f1 = 2 * prec * rec / (prec + rec) if prec + rec else 0.0
+            p.update({"precision": round(prec, 4), "recall": round(rec, 4), "f1": round(f1, 4), "tp": tp, "fp": fp, "fn": fn, "tn": tn})
+        points.append(p)
+    ds.extra["threshold_curve"] = points
+    return points
+
+
+def metrics(ds: ScoredDataset) -> dict:
+    """Evaluation (``engine.evaluate.evaluate``) plus a dense threshold curve for the slider."""
+    from engine.score import DEFAULT_SCORE_CONFIG
+
+    m = ds.metrics
+    return {
+        "dataset": ds.id,
+        "model_version": ds.model_version,
+        "labelled": m is not None,
+        "threshold": m["threshold"] if m else DEFAULT_SCORE_CONFIG.flag_threshold,
+        "n_rows": int(len(ds.tx)),
+        "base_rate": m["base_rate"] if m else None,
+        "overall": m["overall"] if m else None,
+        "per_type": m["per_type"] if m else None,
+        "cause_confusion": m["cause_confusion"] if m else None,
+        "pr_curve": m["pr_curve"] if m else None,
+        "thresholds": m["thresholds"] if m else None,
+        "threshold_tuning": m["threshold_tuning"] if m else None,
+        "threshold_curve": threshold_curve(ds),
+        "score_config": m["score_config"] if m else None,
+        "caveat": m["caveat"] if m else "Dataset has no fraud_type labels: only flag counts are available, not accuracy.",
+    }
+
+
+# --------------------------------------------------------------------------------------
+# GET /queue
+# --------------------------------------------------------------------------------------
+
+
+def queue(ds: ScoredDataset, *, district: str | None = None, limit: int = 20, offset: int = 0, include_zero: bool = False) -> dict:
+    """Inspection queue ranked by expected recovery (= flagged leakage x confidence), with reasons.
+
+    ``queue_rank`` is the network-wide rank, kept when filtering by district. Shops with no
+    expected recovery are dropped unless ``include_zero``.
+    """
+    q = ds.queue
+    district = _check_district(ds, district)
+    if district:
+        q = q[q[DISTRICT].astype(str) == district]
+    if not include_zero:
+        q = q[q["expected_recovery"] > 0]
+    total = int(len(q))
+    page = q.iloc[offset : offset + limit]
+    t = _shop_table(ds).set_index(SHOP_ID)
+    items = queue_items(page)
+    for it in items:
+        r = t.loc[it["shop_id"]]
+        it.update(
+            {
+                "top_cause": str(r["top_cause"]),
+                "leakage_inr": float(r["leakage_inr"]),
+                "value_under_review_inr": float(r["value_under_review_inr"]),
+                "lat": _num(r.get(LAT), 6),
+                "lon": _num(r.get(LON), 6),
+            }
+        )
+    return {
+        "dataset": ds.id,
+        "total": total,
+        "offset": offset,
+        "limit": limit,
+        "filters": {"district": district, "include_zero": include_zero},
+        "total_expected_recovery_inr": round(float(q["expected_recovery"].sum()), 2),
+        "ranking": "expected recovery = flagged leakage x mean risk of those sales (confidence)",
+        "items": items,
+    }
+
+
+# --------------------------------------------------------------------------------------
+# GET /map
+# --------------------------------------------------------------------------------------
+
+
+def map_points(ds: ScoredDataset, *, district: str | None = None, band: str | None = None) -> dict:
+    """Shop points for the map: location, risk, leakage, volume and district.
+
+    Shops without coordinates are listed under ``unmapped`` (never given random positions).
+    """
+    t = _shop_table(ds)
+    district = _check_district(ds, district)
+    if district:
+        t = t[t[DISTRICT] == district]
+    if band:
+        if band not in BANDS:
+            raise BadRequest(f"band must be one of {BANDS}")
+        t = t[t["band"] == band]
+    has_loc = t[LAT].notna() & t[LON].notna()
+    mapped, unmapped = t[has_loc], t[~has_loc]
+    points = [
+        {
+            "shop_id": str(r[SHOP_ID]),
+            "district": str(r[DISTRICT]),
+            "lat": round(float(r[LAT]), 6),
+            "lon": round(float(r[LON]), 6),
+            "shop_risk": float(r["shop_risk"]),
+            "risk_index": float(r["risk_index"]),
+            "band": str(r["band"]),
+            "top_cause": str(r["top_cause"]),
+            "n_txns": int(r["n_txns"]),
+            "n_flagged": int(r["n_flagged"]),
+            "volume_kg": float(r["volume_kg"]),
+            "leakage_inr": float(r["leakage_inr"]),
+            "expected_recovery_inr": _num(r.get("expected_recovery"), 2),
+            "queue_rank": None if pd.isna(r.get("queue_rank")) else int(r["queue_rank"]),
+            "rising": bool(r["rising"]),
+        }
+        for _, r in mapped.sort_values("rank", kind="mergesort").iterrows()
+    ]
+    bounds = None
+    if len(mapped):
+        bounds = {
+            "min_lat": round(float(mapped[LAT].min()), 6),
+            "max_lat": round(float(mapped[LAT].max()), 6),
+            "min_lon": round(float(mapped[LON].min()), 6),
+            "max_lon": round(float(mapped[LON].max()), 6),
+        }
+    return {
+        "dataset": ds.id,
+        "filters": {"district": district, "band": band},
+        "bounds": bounds,
+        "districts": _district_rows(ds),
+        "points": points,
+        "unmapped": [{"shop_id": str(r[SHOP_ID]), "district": str(r[DISTRICT]), "band": str(r["band"])} for _, r in unmapped.iterrows()],
+    }
