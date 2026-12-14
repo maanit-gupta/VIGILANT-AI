@@ -93,7 +93,7 @@ Case state (status, assignee, notes, history) is kept in **browser localStorage*
 - [ ] T2.3 Correct leakage model: excess qty × (market − PDS price) per transaction, aggregated per shop/district/month. Show whole flagged value separately as "value under review". ::DONE::
 - [ ] T2.4 Shop-level risk: aggregate transaction risk into a shop score (share of flagged volume, recency-weighted) plus a breakdown by contributor. ::DONE::
 - [ ] T2.5 Peer comparison: each shop's z-score against shops in its district for volume, night share, unit price and unique beneficiaries. ::DONE::
-- [ ] T2.6 Trends: daily/weekly series per shop and district; flag shops whose risk is rising (week-over-week change).
+- [ ] T2.6 Trends: daily/weekly series per shop and district; flag shops whose risk is rising (week-over-week change). ::DONE::
 - [ ] T2.7 Inspection queue: rank shops by expected recovery = leakage × confidence; output the top N with reasons.
 - [ ] T2.8 Write `docs/METHODOLOGY.md`: features, rules, weights, model, evaluation results and known limitations (synthetic data, label leakage risks).
 
