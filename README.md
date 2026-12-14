@@ -200,11 +200,31 @@ pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-### 4. Run the Application
+### 4. Run the API locally
+Python 3.11 is the tested version (it's what Render runs).
 ```bash
-streamlit run app.py
+python -m engine.model                 # optional: pre-train models/isolation_forest.joblib (otherwise trained on first start)
+uvicorn api.main:app --reload          # http://localhost:8000/docs
+curl localhost:8000/health             # {"status":"ok","version":"2.0.0"}
 ```
-The application will launch automatically in your default browser at `http://localhost:8501`.
+The seeded demo dataset (`data/demo/transactions.parquet`) is scored once at startup and cached in memory (about 10–20 s).
+Settings come from `VIGILANT_*` environment variables or a `.env` file. See `api/settings.py`:
+
+| Variable | Default | Meaning |
+| :--- | :--- | :--- |
+| `VIGILANT_CORS_ORIGINS` | `http://localhost:3000` | Comma-separated web origins allowed by CORS |
+| `VIGILANT_CORS_ORIGIN_REGEX` | unset | Optional regex, e.g. `https://.*\.vercel\.app` for preview deploys |
+| `VIGILANT_DATASET_PATH` | `data/demo/transactions.parquet` | Dataset scored at startup |
+| `VIGILANT_MODEL_PATH` | `models/isolation_forest.joblib` | Isolation Forest artifact (trained if missing) |
+| `VIGILANT_QUEUE_TOP_N` | `20` | Shops kept in the inspection queue |
+
+Check the API contract with `python -m api.check_openapi` (add `--write docs/openapi.json` to export it).
+
+### 5. Deploy the API to Render
+`render.yaml` is a Render Blueprint: Python 3.11, a build step that installs dependencies and pre-trains the model, `uvicorn` bound to `$PORT`, and a `/health` health check.
+1. In the Render dashboard choose **New → Blueprint** and select this repository. Render creates the `vigilant-ai-api` web service.
+2. Set `VIGILANT_CORS_ORIGINS` to the web app's URL (and optionally `VIGILANT_CORS_ORIGIN_REGEX` for Vercel previews).
+3. When the deploy is live, `https://<service>.onrender.com/health` (live demo: https://vigilant-ai-api-fgji.onrender.com/docs) returns `{"status":"ok"}`. The free plan sleeps when idle, so the first request after a sleep re-scores the demo dataset and takes a little longer.
 
 ---
 
