@@ -53,7 +53,7 @@ web/  Next.js app: Overview · Map · Shops · Shop dossier · Model performance
 ## Phase 1 — Engine unification
 
 - [ ] T1.1 Create `engine/` package and `engine/schema.py` with one canonical schema (TransactionID, ShopID, BeneficiaryID, Timestamp, Item, Quantity_kg, Amount, District, Lat, Lon, + optional fraud_type label). Add an entitlement/price table for each item (PDS price, market price, monthly quota). ::DONE::
-- [ ] T1.2 Rewrite the generator into `engine/generate.py`: seeded RNG, fixed shop registry from `data/processed/delhi_shop_locations.csv`, fixed date anchor, the 5 fraud profiles labelled in `fraud_type`, 50k rows. Write `data/demo/transactions.parquet`.
+- [ ] T1.2 Rewrite the generator into `engine/generate.py`: seeded RNG, fixed shop registry from `data/processed/delhi_shop_locations.csv`, fixed date anchor, the 5 fraud profiles labelled in `fraud_type`, 50k rows. Write `data/demo/transactions.parquet`. ::DONE::
 - [ ] T1.3 `engine/features.py`: vectorised features (unit price ₹/kg, deviation from item median unit price, shop-hour velocity, card daily count, hour, qty vs quota). No `df.apply`.
 - [ ] T1.4 `engine/rules.py`: each rule returns severity 0–1 plus an evidence string (e.g. "62 kg vs 35 kg quota (1.8×)"). Fix inverted thresholds, move price inflation to unit price, remove the variance multiplier.
 - [ ] T1.5 `engine/model.py`: train Isolation Forest on the engineered features only, save with a version + feature list, and map the anomaly score to 0–1 via rank/percentile.
