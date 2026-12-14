@@ -14,8 +14,18 @@ What is measured (all written to ``metrics.json`` by :func:`write_metrics`):
     inspector reading the explanation relies on.
 * **Cause confusion matrix** - true ``fraud_type`` x ``primary_cause`` counts.
 * **PR curve** on the continuous ``risk``, plus average precision, ROC-AUC and the
-  precision/recall/F1/flag-count at a fixed grid of thresholds (for the T2.2 tuner and the
-  Model page slider).
+  precision/recall/F1/flag-count at a fixed grid of thresholds (for the Model page slider).
+* **Threshold tuning** (:func:`tune_threshold`) - the default cut-off is read off the full
+  (not downsampled) PR curve: **the highest-precision threshold with recall >= 0.95**.
+
+  Why 0.95 and not 0.90: a missed case is grain that keeps leaking every month, while a
+  false flag costs one inspector visit that clears the shop. On the demo data, recall >= 0.90
+  would allow a cut-off of ~0.76, missing ~90 more frauds (mostly velocity) for +1.8 pt
+  precision. Recall >= 0.95 lands at 0.41 (P 0.973, R 0.951). Against the old 0.5 that is
+  +13 frauds caught for +24 false flags (about 2 visits per extra case): an acceptable price
+  at a 4 % base rate. The tuned value is floored to two
+  decimals (flooring can only raise recall) and is the ``ScoreConfig.flag_threshold``
+  default; ``main`` warns if the two drift apart after the data or weights change.
 
 No metric here is evidence of real-world accuracy: the labels come from the synthetic
 generator, so the numbers show the method works on the profiles it was built for.
@@ -37,6 +47,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_METRICS_PATH = ROOT / "data" / "demo" / "metrics.json"
 THRESHOLDS: tuple[float, ...] = tuple(round(t, 2) for t in np.arange(0.05, 1.0001, 0.05))
 PR_CURVE_POINTS = 200  # max points kept from the PR curve (downsampled, endpoints kept)
+TARGET_RECALL = 0.95  # threshold policy: best precision subject to this recall (see docstring)
 
 
 def _safe_div(a: float, b: float) -> float:
@@ -117,6 +128,41 @@ def pr_curve(y_true: np.ndarray, risk: np.ndarray, max_points: int = PR_CURVE_PO
     }
 
 
+def tune_threshold(y_true: np.ndarray, risk: np.ndarray, target_recall: float = TARGET_RECALL) -> dict:
+    """Highest-precision cut-off on the full PR curve with recall >= ``target_recall``.
+
+    Ties in precision go to the higher recall. The threshold is floored to 0.01 so the
+    rounded value keeps the recall guarantee. Max-F1 is reported alongside for reference.
+    """
+    y_true, risk = np.asarray(y_true, bool), np.asarray(risk, float)
+    if y_true.all() or not y_true.any():
+        raise ValueError("threshold tuning needs both classes")
+    prec, rec, thr = precision_recall_curve(y_true, risk)
+    prec, rec = prec[:-1], rec[:-1]  # drop the threshold-less (P=1, R=0) end point
+    ok = np.flatnonzero(rec >= target_recall)
+    best = ok[np.lexsort((-rec[ok], -prec[ok]))[0]]  # max precision, then max recall
+    chosen = float(np.floor(thr[best] * 100) / 100)
+    f1 = 2 * prec * rec / np.where(prec + rec > 0, prec + rec, 1)
+    i_f1 = int(np.argmax(f1))
+
+    def at(t: float) -> dict:
+        m = binary_metrics(y_true, risk >= t)
+        return {"threshold": round(t, 4), **{k: m[k] for k in ("precision", "recall", "f1", "n_flagged")}}
+
+    return {
+        "policy": f"highest precision with recall >= {target_recall}",
+        "target_recall": target_recall,
+        "exact_threshold": round(float(thr[best]), 4),
+        "chosen": at(chosen),
+        "max_f1": at(float(thr[i_f1])),
+        "reason": (
+            "A missed case keeps leaking grain every month; a false flag costs one inspector visit. "
+            "So recall is the constraint and precision is maximised under it. The value is floored to 0.01, "
+            "which only raises recall."
+        ),
+    }
+
+
 def evaluate(scored: pd.DataFrame, cfg: ScoreConfig = DEFAULT_SCORE_CONFIG) -> dict:
     """All metrics for a scored, labelled frame (see module docstring)."""
     if FRAUD_TYPE not in scored:
@@ -135,6 +181,7 @@ def evaluate(scored: pd.DataFrame, cfg: ScoreConfig = DEFAULT_SCORE_CONFIG) -> d
         "cause_confusion": cause_confusion(labels, scored["primary_cause"]),
         "pr_curve": pr_curve(y, risk),
         "thresholds": threshold_table(y, risk),
+        "threshold_tuning": tune_threshold(y, risk),
         "caveat": "Labels come from the seeded synthetic generator; these numbers show the method on known fraud profiles, not real-world accuracy.",
     }
 
@@ -157,6 +204,11 @@ def main() -> None:
     print(f"wrote {path.relative_to(ROOT)}  rows={m['n_rows']}  base rate={m['base_rate']}")
     print(f"overall @ {m['threshold']}: P={o['precision']} R={o['recall']} F1={o['f1']}  {o['confusion']}")
     print(f"AP={m['pr_curve']['average_precision']}  ROC-AUC={m['pr_curve']['roc_auc']}")
+    tt = m["threshold_tuning"]
+    c = tt["chosen"]
+    print(f"tuned ({tt['policy']}): {c['threshold']}  P={c['precision']} R={c['recall']} F1={c['f1']}  (max-F1 at {tt['max_f1']['threshold']})")
+    if abs(c["threshold"] - m["threshold"]) > 1e-9:
+        print(f"WARNING: ScoreConfig.flag_threshold={m['threshold']} differs from the tuned {c['threshold']}; update engine/score.py")
     for t, v in m["per_type"].items():
         a = v["attribution"]
         print(f"  {t:16s} detect={v['detection_recall']:.3f}  cause P={a['precision']:.3f} R={a['recall']:.3f} F1={a['f1']:.3f}")

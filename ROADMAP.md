@@ -89,7 +89,7 @@ Case state (status, assignee, notes, history) is kept in **browser localStorage*
 ## Phase 2 — Analytics depth
 
 - [ ] T2.1 `engine/evaluate.py`: precision, recall and F1 per fraud type and overall; confusion matrix; PR curve; metrics at several thresholds. Save as `metrics.json`. ::DONE::
-- [ ] T2.2 Threshold tuning: pick the default cut-off from the PR curve (state the target, e.g. recall ≥ 0.9 at the best precision) and record why.
+- [ ] T2.2 Threshold tuning: pick the default cut-off from the PR curve (state the target, e.g. recall ≥ 0.9 at the best precision) and record why. ::DONE::
 - [ ] T2.3 Correct leakage model: excess qty × (market − PDS price) per transaction, aggregated per shop/district/month. Show whole flagged value separately as "value under review".
 - [ ] T2.4 Shop-level risk: aggregate transaction risk into a shop score (share of flagged volume, recency-weighted) plus a breakdown by contributor.
 - [ ] T2.5 Peer comparison: each shop's z-score against shops in its district for volume, night share, unit price and unique beneficiaries.

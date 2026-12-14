@@ -24,12 +24,13 @@ Formula (weights in :class:`ScoreConfig`, all documented here):
        risk = rule_score + (1 - rule_score) * ML_WEIGHT * ml_strength
 
    * Monotone in every input; ``risk = 1`` whenever any rule is at full severity.
-   * ML alone tops out at ``ML_WEIGHT`` (0.6): only a top ~1 % anomaly
-     (``ml_score >= 0.983``) clears the 0.5 cut-off without a rule. That catches patterns
+   * ML alone tops out at ``ML_WEIGHT`` (0.6): only a top ~3 % anomaly
+     (``ml_score >= 0.968``) clears the 0.41 cut-off without a rule. That catches patterns
      the rules miss while keeping ML-only flags rare and visible as such.
 
-4. **Flag** - ``flagged = risk >= FLAG_THRESHOLD`` (0.5 default; T2.2 tunes it from the PR
-   curve).
+4. **Flag** - ``flagged = risk >= FLAG_THRESHOLD``. The default 0.41 is tuned on the PR
+   curve by ``engine.evaluate.tune_threshold``: the best precision with recall >= 0.95
+   (reasoning in that module's docstring).
 
 **Primary cause** is the largest contributor on one scale, not the first rule in a list:
 each rule contributes its severity, the model contributes its standalone risk
@@ -57,7 +58,7 @@ class ScoreConfig:
     multi_rule_bonus: float = 0.25  # share of the other rules' severity added to the max
     ml_floor: float = 0.90  # anomaly percentile below which the model adds nothing
     ml_weight: float = 0.60  # max risk the model can give on its own
-    flag_threshold: float = 0.50
+    flag_threshold: float = 0.41  # tuned: best precision at recall >= 0.95 (engine.evaluate.tune_threshold)
 
 
 DEFAULT_SCORE_CONFIG = ScoreConfig()

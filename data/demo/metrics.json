@@ -5,33 +5,33 @@
     "multi_rule_bonus": 0.25,
     "ml_floor": 0.9,
     "ml_weight": 0.6,
-    "flag_threshold": 0.5
+    "flag_threshold": 0.41
   },
-  "threshold": 0.5,
+  "threshold": 0.41,
   "overall": {
-    "precision": 0.9849,
-    "recall": 0.9445,
-    "f1": 0.9643,
-    "accuracy": 0.9972,
+    "precision": 0.9729,
+    "recall": 0.951,
+    "f1": 0.9618,
+    "accuracy": 0.997,
     "support": 2000,
-    "n_flagged": 1918,
+    "n_flagged": 1955,
     "confusion": {
-      "tp": 1889,
-      "fp": 29,
-      "fn": 111,
-      "tn": 47971
+      "tp": 1902,
+      "fp": 53,
+      "fn": 98,
+      "tn": 47947
     }
   },
   "per_type": {
     "velocity": {
       "support": 400,
-      "detected": 289,
-      "detection_recall": 0.7225,
+      "detected": 302,
+      "detection_recall": 0.755,
       "attribution": {
-        "precision": 0.9336,
-        "recall": 0.5975,
-        "f1": 0.7287,
-        "predicted": 256
+        "precision": 0.9339,
+        "recall": 0.6,
+        "f1": 0.7306,
+        "predicted": 257
       }
     },
     "hoarding": {
@@ -104,17 +104,17 @@
         0,
         0,
         4,
-        8,
-        47971
+        32,
+        47947
       ],
       [
-        239,
+        240,
         0,
         0,
         0,
         0,
-        50,
-        111
+        62,
+        98
       ],
       [
         0,
@@ -1382,5 +1382,25 @@
       "tn": 47986
     }
   ],
+  "threshold_tuning": {
+    "policy": "highest precision with recall >= 0.95",
+    "target_recall": 0.95,
+    "exact_threshold": 0.414,
+    "chosen": {
+      "threshold": 0.41,
+      "precision": 0.9729,
+      "recall": 0.951,
+      "f1": 0.9618,
+      "n_flagged": 1955
+    },
+    "max_f1": {
+      "threshold": 0.3824,
+      "precision": 0.9622,
+      "recall": 0.9675,
+      "f1": 0.9648,
+      "n_flagged": 2011
+    },
+    "reason": "A missed case keeps leaking grain every month; a false flag costs one inspector visit. So recall is the constraint and precision is maximised under it. The value is floored to 0.01, which only raises recall."
+  },
   "caveat": "Labels come from the seeded synthetic generator; these numbers show the method on known fraud profiles, not real-world accuracy."
 }
