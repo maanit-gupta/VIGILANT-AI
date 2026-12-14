@@ -76,7 +76,7 @@ Case state (status, assignee, notes, history) is kept in **browser localStorage*
 
 ---
 
-## Phase 1 — Engine unification
+## Phase 1 — Engine unification ::COMPLETED::
 
 - [ ] T1.1 Create `engine/` package and `engine/schema.py` with one canonical schema (TransactionID, ShopID, BeneficiaryID, Timestamp, Item, Quantity_kg, Amount, District, Lat, Lon, + optional fraud_type label). Add an entitlement/price table for each item (PDS price, market price, monthly quota). ::DONE::
 - [ ] T1.2 Rewrite the generator into `engine/generate.py`: seeded RNG, fixed shop registry from `data/processed/delhi_shop_locations.csv`, fixed date anchor, the 5 fraud profiles labelled in `fraud_type`, 50k rows. Write `data/demo/transactions.parquet`. ::DONE::
@@ -84,11 +84,11 @@ Case state (status, assignee, notes, history) is kept in **browser localStorage*
 - [ ] T1.4 `engine/rules.py`: each rule returns severity 0–1 plus an evidence string (e.g. "62 kg vs 35 kg quota (1.8×)"). Fix inverted thresholds, move price inflation to unit price, remove the variance multiplier. ::DONE::
 - [ ] T1.5 `engine/model.py`: train Isolation Forest on the engineered features only, save with a version + feature list, and map the anomaly score to 0–1 via rank/percentile. ::DONE::
 - [ ] T1.6 `engine/score.py`: risk = max-severity-weighted rule score blended with ML score (documented weights). Any rule at full severity can flag on its own. Primary cause = the highest contributor, not rule order. ::DONE::
-- [ ] T1.7 Delete the Streamlit pipeline (`app.py`, `app/`, `src/*` UI files, `src/model.pkl`); keep useful bits moved into `engine/`. Update `requirements.txt`.
+- [ ] T1.7 Delete the Streamlit pipeline (`app.py`, `app/`, `src/*` UI files, `src/model.pkl`); keep useful bits moved into `engine/`. Update `requirements.txt`. ::DONE::
 
 ## Phase 2 — Analytics depth
 
-- [ ] T2.1 `engine/evaluate.py`: precision, recall and F1 per fraud type and overall; confusion matrix; PR curve; metrics at several thresholds. Save as `metrics.json`.
+- [ ] T2.1 `engine/evaluate.py`: precision, recall and F1 per fraud type and overall; confusion matrix; PR curve; metrics at several thresholds. Save as `metrics.json`. ::DONE::
 - [ ] T2.2 Threshold tuning: pick the default cut-off from the PR curve (state the target, e.g. recall ≥ 0.9 at the best precision) and record why.
 - [ ] T2.3 Correct leakage model: excess qty × (market − PDS price) per transaction, aggregated per shop/district/month. Show whole flagged value separately as "value under review".
 - [ ] T2.4 Shop-level risk: aggregate transaction risk into a shop score (share of flagged volume, recency-weighted) plus a breakdown by contributor.
