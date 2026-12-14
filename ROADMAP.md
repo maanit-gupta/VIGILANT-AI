@@ -45,8 +45,34 @@ engine/  (Python package, no UI imports)
   score.py       blended risk + explanation + leakage
   evaluate.py    precision/recall/PR curve per fraud type
 api/  FastAPI: /datasets /score /shops /shops/{id} /metrics /queue /upload /report/{shop}
-web/  Next.js app: Overview · Map · Shops · Shop dossier · Model performance · Upload
+web/  Next.js + Corbel shell: Landing · Overview · Queue · Map · Shops · Shop dossier · Model · Upload
 ```
+
+---
+
+## Design system (Corbel shell × OtherSync colours)
+
+References live in `design/`: `corbel-sales-dashboard.tsx` (the source component; its broken CSV newline escapes are already fixed), `corbel-demo.tsx`, and `othersync-*.png` (stills from the OtherSync template). Read them before any Phase 4 task.
+
+- **One app, Corbel everywhere.** Glass panes, dock, pill tabs, colour KPI tiles and motion vocabulary (EXPO/IN_OUT easings, count-ups, landing stagger). The landing at `/` is a Corbel-styled hero, not a separate site.
+- **New `cobalt` palette as the default**, taken from OtherSync: ink/primary `#1A23A0`, accent `#1944F3`, background `#DDDFE5`, with tiles in cobalt tints and a dark variant. Mono, Ocean and Sage stay selectable in Settings. Status colours (up/down/warn) keep their meaning in every palette.
+- **Type:** Inter Tight via `next/font`, replacing Urbanist; tabular numbers stay on.
+- **Numbers:** replace the `$` helpers with en-IN formatters (`₹1,23,456`, `₹4.2 L`, `₹1.3 Cr`).
+- **No fake UI.** Drop all 10 locked "full template" pages and their sketches. The live-now odometer only runs in **Replay mode** (a toggle that replays the 30-day stream); otherwise it shows "Last scored HH:MM". The bell shows real risk alerts. Avatars are **inspectors** assigned to cases, with no "team online" stack.
+
+| Corbel element | VIGILANT-AI meaning |
+|---|---|
+| 4 KPI tiles | Transactions scanned · Flagged · Leakage ₹ · Precision (from `/metrics`) |
+| Sales gauge + note | System integrity score 0–100 (per scope) + one-line verdict |
+| Revenue bars + lens + hatched forecast | Monthly leakage ₹ vs the previous period; the current month is hatched as "projected" |
+| Visits heatmap | Transactions by weekday × time of day, with the busiest off-hours cell annotated and linked to its transactions |
+| Visits donut | Flagged cases by primary cause |
+| Overview / Online / In store toggle | All districts / one district (top 3 + More) |
+| Orders queue + status tabs | Inspection queue: Flagged → Under review → Inspection scheduled → Confirmed / Cleared |
+| Order sheet (stepper, items, activity) | Case sheet: shop dossier summary, evidence list, score breakdown, assignee, notes, activity log |
+| Settings | Profile → Inspector profile; Store → Data source & thresholds; Notifications → Alert rules; Team → Inspectors |
+
+Case state (status, assignee, notes, history) is kept in **browser localStorage** under a versioned key, wrapped in try/catch, with a "Reset demo cases" button. Analytics stay server-side in FastAPI.
 
 ---
 
@@ -57,7 +83,7 @@ web/  Next.js app: Overview · Map · Shops · Shop dossier · Model performance
 - [ ] T1.3 `engine/features.py`: vectorised features (unit price ₹/kg, deviation from item median unit price, shop-hour velocity, card daily count, hour, qty vs quota). No `df.apply`. ::DONE::
 - [ ] T1.4 `engine/rules.py`: each rule returns severity 0–1 plus an evidence string (e.g. "62 kg vs 35 kg quota (1.8×)"). Fix inverted thresholds, move price inflation to unit price, remove the variance multiplier. ::DONE::
 - [ ] T1.5 `engine/model.py`: train Isolation Forest on the engineered features only, save with a version + feature list, and map the anomaly score to 0–1 via rank/percentile. ::DONE::
-- [ ] T1.6 `engine/score.py`: risk = max-severity-weighted rule score blended with ML score (documented weights). Any rule at full severity can flag on its own. Primary cause = the highest contributor, not rule order.
+- [ ] T1.6 `engine/score.py`: risk = max-severity-weighted rule score blended with ML score (documented weights). Any rule at full severity can flag on its own. Primary cause = the highest contributor, not rule order. ::DONE::
 - [ ] T1.7 Delete the Streamlit pipeline (`app.py`, `app/`, `src/*` UI files, `src/model.pkl`); keep useful bits moved into `engine/`. Update `requirements.txt`.
 
 ## Phase 2 — Analytics depth
@@ -76,19 +102,26 @@ web/  Next.js app: Overview · Map · Shops · Shop dossier · Model performance
 - [ ] T3.1 Scaffold `api/` with FastAPI, CORS for the web origin, settings via env, and the demo dataset scored once at startup and cached.
 - [ ] T3.2 Endpoints: `GET /overview` (KPIs, composition, trend), `GET /shops` (filter/sort/paginate), `GET /shops/{id}` (dossier: scores, evidence, peers, timeline, txns).
 - [ ] T3.3 Endpoints: `GET /metrics` (evaluation + threshold curve), `GET /queue`, `GET /map` (shop points with risk, leakage, district).
+- [ ] T3.6 `GET /alerts`: new high-risk shops, week-over-week rising shops and threshold breaches, each with severity, shop, reason and timestamp, ready for the bell.
 - [ ] T3.4 Pydantic response models for every endpoint, plus an OpenAPI check that the schema exports cleanly.
 - [ ] T3.5 Deploy the API to Render (`render.yaml`), with a health check and README run instructions.
 
-## Phase 4 — Frontend (Next.js + Tailwind + shadcn)
+## Phase 4 — Frontend (Next.js + shadcn + Corbel)
 
-- [ ] T4.1 Scaffold `web/` (Next.js App Router, TypeScript, Tailwind, shadcn/ui), a typed API client generated from OpenAPI, and the layout shell with sidebar nav.
-- [ ] T4.2 Overview page: KPI cards (scanned, flagged, flag rate, leakage ₹, value under review), trend chart, composition by primary cause, top-10 inspection queue.
-- [ ] T4.3 Map page: MapLibre/deck.gl with shops sized by volume, coloured by shop risk, a district filter, and click-through to the dossier.
-- [ ] T4.4 Shops table: server-side sort/filter/search, risk bar, primary cause badge, leakage column, CSV export.
-- [ ] T4.5 Shop dossier page: risk breakdown (stacked contributors), evidence list, peer comparison chart, risk timeline, transaction log with flagged rows highlighted.
-- [ ] T4.6 Model performance page: per-type precision/recall table, confusion matrix, PR curve, and a threshold slider that recomputes counts live from `/metrics`.
-- [ ] T4.7 Polish: loading/empty/error states, responsive layout, dark mode, a consistent number/₹ format, and an accessibility pass.
-- [ ] T4.8 Deploy `web/` to Vercel pointed at the Render API.
+- [ ] T4.1 Scaffold `web/`: Next.js App Router, TypeScript, **Tailwind v4** (Corbel relies on `@container`, `max-sm:` and arbitrary variants) and `shadcn init`, so components live in `web/components/ui`. Install `motion` and `lucide-react`. Copy `design/corbel-sales-dashboard.tsx` into `web/components/ui/` and render it at `/dev/corbel` to confirm it builds unchanged.
+- [ ] T4.2 Licence check: read Code and Chill's terms for the free Corbel piece. Record what's allowed (commercial use, attribution) in `docs/CREDITS.md`, and add attribution in the footer/README if needed. If reuse for client work isn't allowed, write ::BLOCKED:: with the reason.
+- [ ] T4.3 Split Corbel into modules: `components/corbel/{tokens.css, shell/, primitives/ (Count, Delta, Segmented, PillTabs, RiseTitle, Odometer, Land, Sheet, Switch), charts/ (Gauge, BarsLens, Heatmap, Donut, MiniBars, Spark, MiniRing)}`. Move the `STYLE` string into `tokens.css`. Delete the locked pages, sketches, `FULL` copy and seed orders. Charts take data via props, not module constants.
+- [ ] T4.4 Theming: add the `cobalt` palette (light + dark) as the default, Inter Tight via `next/font`, and en-IN ₹ formatters in `lib/format.ts`. Re-point Settings → Colour to Cobalt/Mono/Ocean/Sage.
+- [ ] T4.5 App shell + nav: pill tabs **Overview · Queue · Map · Shops · Model · Upload** (4 + More under 1440px, phone More sheet). Dock = Settings, Bell, Theme. Typed API client generated from OpenAPI, with loading/empty/error states for every view.
+- [ ] T4.6 Overview: KPI tiles, integrity gauge, monthly leakage bars with lens/projection, weekday×time heatmap with the off-hours callout, cause donut, and a district scope switch — all wired to `/overview`.
+- [ ] T4.7 Queue: status tabs with counts, district filter, search, a table ranked by expected recovery, and the case sheet (stepper, evidence, breakdown, assignee select, notes, activity). Cases persist in localStorage; add "Reset demo cases".
+- [ ] T4.8 Map: MapLibre + deck.gl inside a Corbel pane, shops sized by volume and coloured by shop risk, district filter; clicking a shop opens the same case/dossier sheet.
+- [ ] T4.9 Shops table + Shop dossier route (`/shops/[id]`): sortable table with risk bar, cause badge, leakage and CSV export; the dossier shows breakdown, peer comparison, risk timeline and transaction log with flagged rows highlighted.
+- [ ] T4.10 Model page: per-type precision/recall tiles, confusion matrix, PR curve, and a threshold slider that recomputes counts live from `/metrics`.
+- [ ] T4.11 Bell + Replay: the bell reads `/alerts` (unread state in localStorage). Replay mode toggle in the header drives the odometer and an alerts ticker from the time-ordered stream; it's off by default.
+- [ ] T4.12 Landing at `/`: Corbel-styled hero (RiseTitle, cobalt callout, 3 animated KPI tiles from real metrics, "Open the dashboard" and "Read the methodology" CTAs) plus 4 numbered method cards.
+- [ ] T4.13 Polish: reduced-motion pass, keyboard/a11y check on tabs, sheet and heatmap, mobile dock layout, and dark mode in every palette.
+- [ ] T4.14 Deploy `web/` to Vercel pointed at the Render API.
 
 ## Phase 5 — Upload & data quality
 
@@ -107,7 +140,7 @@ web/  Next.js app: Overview · Map · Shops · Shop dossier · Model performance
 
 - [ ] T7.1 PDF shop dossier: `GET /report/{shop}` renders an inspector-ready PDF (summary, evidence, timeline, transactions), with a download button on the dossier page.
 - [ ] T7.2 Rewrite README.md as a case study: problem → approach → **measured results** (real metrics from T2.1) → screenshots → architecture → limitations. Remove any claim that isn't true.
-- [ ] T7.3 Case-study landing page in `web/` (`/case-study`): the story in 4 sections, aimed at a non-technical client.
+- [ ] T7.3 Case-study page `/case-study` in the Corbel style: problem → approach → measured results → limitations, aimed at a non-technical client, linking from the landing hero.
 - [ ] T7.4 60-second demo video walkthrough (overview → queue → dossier → model performance → PDF).
 - [ ] T7.5 Final review: run the full flow on the deployed URLs, fix rough edges, and tag `v2.0`.
 
@@ -115,6 +148,6 @@ web/  Next.js app: Overview · Map · Shops · Shop dossier · Model performance
 
 ## Decisions & assumptions
 
-**Decided:** Next.js + Tailwind + shadcn frontend; FastAPI on Render; Streamlit removed; PDS fraud framed as a case study; all four analytics upgrades in scope; tests/CI, upload validation, PDF export and pitch assets added; one ROADMAP.md drives the csuper `/next` loop.
-**Assumed:** each task fits one session (40 tasks); csuper detects completion from the marker on the final output line; the demo stays synthetic (labelled), so the metrics show the method rather than real-world accuracy, and that is stated openly in the pitch.
-**Open:** map library (MapLibre + deck.gl assumed); whether to keep the 3D tilt or use a flat choropleth by district; the client's real data source if this turns into paid work.
+**Decided:** Next.js + Tailwind v4 + shadcn frontend built on the Corbel component (one app, Corbel everywhere) with a new OtherSync-derived Cobalt palette as default, Inter Tight, and ₹/en-IN formatting; nav = Overview, Queue, Map, Shops, Model, Upload; inspection cases kept in localStorage (no database); locked template pages dropped; odometer only in Replay mode; bell = real alerts; avatars = inspectors; FastAPI on Render; Streamlit removed; PDS fraud framed as a case study; all four analytics upgrades in scope; tests/CI, upload validation, PDF export and pitch assets added; one ROADMAP.md drives the csuper `/next` loop.
+**Assumed:** each task fits one session (47 tasks); csuper detects completion from the marker on the final output line; the demo stays synthetic (labelled), so the metrics show the method rather than real-world accuracy, and that is stated openly in the pitch.
+**Open:** Corbel licence terms for client work (T4.2); map library (MapLibre + deck.gl assumed); whether to keep the 3D tilt or use a flat choropleth by district; the client's real data source if this turns into paid work.
