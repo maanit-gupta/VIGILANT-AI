@@ -7,6 +7,8 @@ Run locally::
 Infrastructure endpoints (``/health``, ``/datasets``) plus the analytics endpoints
 (``/overview``, ``/shops``, ``/shops/{id}``, ``/metrics``, ``/queue``, ``/map``, ``/alerts``). Every analytics handler gets the cached
 :class:`api.state.ScoredDataset` from :func:`get_dataset` and slices it via :mod:`api.views`.
+Responses are typed by the Pydantic models in :mod:`api.schemas`; verify the contract with
+``python -m api.check_openapi`` (add ``--write docs/openapi.json`` to export it).
 """
 
 from __future__ import annotations
@@ -20,12 +22,13 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from api.settings import Settings, get_settings
-from api import views
+from api import schemas as S, views
 from api.state import ScoredDataset
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
 API_VERSION = "2.0.0"
+NOT_FOUND = {404: {"model": S.ErrorDetail, "description": "Unknown dataset, shop or district"}}
 
 
 @asynccontextmanager
@@ -62,27 +65,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
 
     @app.get("/health", tags=["meta"])
-    def health(request: Request) -> dict:
+    def health(request: Request) -> S.Health:
         ready = bool(getattr(request.app.state, "datasets", None))
         return {"status": "ok" if ready else "starting", "version": API_VERSION}
 
     @app.get("/datasets", tags=["meta"])
-    def datasets(request: Request) -> list[dict]:
+    def datasets(request: Request) -> list[S.DatasetSummary]:
         return [d.summary() for d in request.app.state.datasets.values()]
 
-    @app.get("/datasets/{dataset_id}", tags=["meta"])
-    def dataset(dataset_id: str, request: Request) -> dict:
+    @app.get("/datasets/{dataset_id}", tags=["meta"], responses=NOT_FOUND)
+    def dataset(dataset_id: str, request: Request) -> S.DatasetSummary:
         return get_dataset(request, dataset_id).summary()
 
-    @app.get("/overview", tags=["analytics"])
+    @app.get("/overview", tags=["analytics"], responses=NOT_FOUND)
     def overview(
         ds: ScoredDataset = Depends(get_dataset),
         district: str | None = Query(None, description="Scope to one district; omit or 'all' for every district"),
-    ) -> dict:
+    ) -> S.Overview:
         """KPIs, integrity gauge, flagged cases by cause, monthly/weekly/daily trend and weekday x hour heatmap."""
         return _call(views.overview, ds, district)
 
-    @app.get("/shops", tags=["analytics"])
+    @app.get("/shops", tags=["analytics"], responses=NOT_FOUND)
     def shops(
         ds: ScoredDataset = Depends(get_dataset),
         district: str | None = None,
@@ -94,29 +97,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         order: Literal["asc", "desc"] | None = None,
         page: int = Query(1, ge=1),
         page_size: int = Query(25, ge=1, le=200),
-    ) -> dict:
+    ) -> S.ShopPage:
         """Shop table: filter, sort and paginate shop-level risk, leakage and queue position."""
         return _call(
             views.shop_list, ds, district=district, band=band, cause=cause, rising=rising, q=q, sort=sort, order=order, page=page, page_size=page_size
         )
 
-    @app.get("/shops/{shop_id}", tags=["analytics"])
+    @app.get("/shops/{shop_id}", tags=["analytics"], responses=NOT_FOUND)
     def shop(
         shop_id: str,
         ds: ScoredDataset = Depends(get_dataset),
         flagged_only: bool = False,
         limit: int = Query(100, ge=1, le=1000),
         offset: int = Query(0, ge=0),
-    ) -> dict:
+    ) -> S.Dossier:
         """Shop dossier: score breakdown, evidence, peers, risk timeline, leakage and transaction log."""
         return _call(views.dossier, ds, shop_id, flagged_only=flagged_only, limit=limit, offset=offset)
 
-    @app.get("/metrics", tags=["model"])
-    def metrics(ds: ScoredDataset = Depends(get_dataset)) -> dict:
+    @app.get("/metrics", tags=["model"], responses=NOT_FOUND)
+    def metrics(ds: ScoredDataset = Depends(get_dataset)) -> S.Metrics:
         """Evaluation against labels (overall, per type, cause confusion, PR curve) and a 0.01-step threshold curve."""
         return _call(views.metrics, ds)
 
-    @app.get("/queue", tags=["analytics"])
+    @app.get("/queue", tags=["analytics"], responses=NOT_FOUND)
     def queue(
         request: Request,
         ds: ScoredDataset = Depends(get_dataset),
@@ -124,21 +127,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         limit: int | None = Query(None, ge=1, le=500, description="Default: VIGILANT_QUEUE_TOP_N"),
         offset: int = Query(0, ge=0),
         include_zero: bool = Query(False, description="Also list shops with no expected recovery"),
-    ) -> dict:
+    ) -> S.Queue:
         """Inspection queue ranked by expected recovery (leakage x confidence), with reasons."""
         n = limit or request.app.state.settings.queue_top_n
         return _call(views.queue, ds, district=district, limit=n, offset=offset, include_zero=include_zero)
 
-    @app.get("/map", tags=["analytics"])
+    @app.get("/map", tags=["analytics"], responses=NOT_FOUND)
     def map_(
         ds: ScoredDataset = Depends(get_dataset),
         district: str | None = None,
         band: Literal["high", "elevated", "low"] | None = None,
-    ) -> dict:
+    ) -> S.MapData:
         """Shop points with risk, leakage, volume and district; shops without coordinates under ``unmapped``."""
         return _call(views.map_points, ds, district=district, band=band)
 
-    @app.get("/alerts", tags=["analytics"])
+    @app.get("/alerts", tags=["analytics"], responses=NOT_FOUND)
     def alerts(
         ds: ScoredDataset = Depends(get_dataset),
         district: str | None = None,
@@ -146,7 +149,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         severity: Literal["critical", "high", "medium"] | None = None,
         window_hours: int = Query(24, ge=1, le=24 * 31, description="Look-back for threshold breaches, from the latest sale"),
         limit: int = Query(50, ge=1, le=500),
-    ) -> dict:
+    ) -> S.Alerts:
         """Bell feed: new high-risk shops, week-over-week rising shops and policy threshold breaches."""
         return _call(views.alerts, ds, district=district, type=type, severity=severity, window_hours=window_hours, limit=limit)
 
